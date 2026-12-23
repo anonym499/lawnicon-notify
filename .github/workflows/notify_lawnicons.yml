@@ -1,0 +1,73 @@
+name: Notify Lawnicons Nightly Updates
+
+on:
+  schedule:
+    # 3時間おきに自動チェック（毎時0分のGitHub Actions混雑を避けるため17分に設定）
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      preview_commits:
+        description: "初回またはテスト時に遡ってプレビューするコミット数（0でSHA記録のみ）"
+        required: false
+        default: "15"
+      force_preview:
+        description: "Nightly未更新でも直近コミット差分でテスト通知を送る（true / false）"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lawnicons-nightly-discord-notifier
+  cancel-in-progress: false
+
+jobs:
+  check-and-notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SVG renderer and Japanese fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librsvg2-bin fonts-noto-cjk
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          else
+            pip install "requests>=2.31,<3" "Pillow>=10.0,<12"
+          fi
+
+      - name: Check Lawnicons Nightly and notify Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STATE_FILE: state/last_nightly_sha.txt
+          PREVIEW_COMMITS: ${{ github.event.inputs.preview_commits || '15' }}
+          FORCE_PREVIEW: ${{ github.event.inputs.force_preview || 'false' }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/notify_lawnicons.py
+
+      - name: Save updated Nightly SHA
+        run: |
+          if [ -f state/last_nightly_sha.txt ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state/last_nightly_sha.txt
+            if ! git diff --cached --quiet; then
+              SHORT_SHA=$(cut -c1-7 state/last_nightly_sha.txt)
+              git commit -m "chore: update Lawnicons nightly SHA to ${SHORT_SHA} [skip ci]"
+              git push
+            fi
+          fi
