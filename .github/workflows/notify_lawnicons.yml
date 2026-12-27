@@ -2,8 +2,8 @@ name: Notify Lawnicons Nightly Updates
 
 on:
   schedule:
-    # 3時間おきに自動チェック（毎時0分のGitHub Actions混雑を避けるため17分に設定）
-    - cron: "17 */3 * * *"
+    # GitHub Actionsで設定可能な最短間隔（5分おき）
+    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       preview_commits:
@@ -31,17 +31,48 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Quick check if Nightly SHA changed
+        id: check_sha
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_PREVIEW: ${{ github.event.inputs.force_preview || 'false' }}
+        run: |
+          REMOTE_SHA=$(curl --retry 3 --retry-delay 2 -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/LawnchairLauncher/lawnicons/commits/nightly" | jq -r '.sha // empty')
+          if [ -z "${REMOTE_SHA}" ]; then
+            echo "GitHub APIからSHAを一時的に取得できなかったため次回チェックへスキップします"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          LOCAL_SHA=""
+          if [ -f state/last_nightly_sha.txt ]; then
+            LOCAL_SHA=$(tr -d '[:space:]' < state/last_nightly_sha.txt)
+          fi
+          echo "Remote Nightly SHA: ${REMOTE_SHA}"
+          echo "Saved Local SHA:    ${LOCAL_SHA:-<unset>}"
+          if [ "${FORCE_PREVIEW}" = "true" ] || [ -z "${LOCAL_SHA}" ] || [ "${REMOTE_SHA}" != "${LOCAL_SHA}" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nightlyに更新がないためセットアップ処理をスキップします"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install SVG renderer and Japanese fonts
+        if: steps.check_sha.outputs.changed == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends librsvg2-bin fonts-noto-cjk
 
       - name: Set up Python
+        if: steps.check_sha.outputs.changed == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install Python dependencies
+        if: steps.check_sha.outputs.changed == 'true'
         run: |
           if [ -f requirements.txt ]; then
             pip install -r requirements.txt
@@ -50,6 +81,7 @@ jobs:
           fi
 
       - name: Check Lawnicons Nightly and notify Discord
+        if: steps.check_sha.outputs.changed == 'true'
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -60,6 +92,7 @@ jobs:
         run: python3 scripts/notify_lawnicons.py
 
       - name: Save updated Nightly SHA
+        if: steps.check_sha.outputs.changed == 'true'
         run: |
           if [ -f state/last_nightly_sha.txt ]; then
             git config user.name "github-actions[bot]"
